@@ -476,6 +476,7 @@ def predict_fixtures(hist: pd.DataFrame, fixtures: pd.DataFrame, trained: dict, 
         modelo + casas : alpha * modelo + (1 - alpha) * casas   (equipos con histórico y cuotas)
         modelo         : solo modelo                            (con histórico, sin cuotas)
         casas          : solo cuotas de las casas               (equipo sin histórico)
+        Elo            : probabilidades por Elo (ClubElo)       (club europeo sin histórico ni cuotas)
         público        : % del público, sin ventaja             (sin histórico ni cuotas)
     """
     dc = trained["dc"]
@@ -496,6 +497,7 @@ def predict_fixtures(hist: pd.DataFrame, fixtures: pd.DataFrame, trained: dict, 
     pub, has_pub = norm_cols(["pct_1", "pct_X", "pct_2"])
     pub = np.where(has_pub[:, None], pub, 1 / 3)
     mk, has_mk = norm_cols(["mkt_1", "mkt_X", "mkt_2"])
+    elo, has_elo = norm_cols(["elo_1", "elo_X", "elo_2"])
 
     P = np.empty((n, 3))
     fuente = np.empty(n, dtype=object)
@@ -506,6 +508,8 @@ def predict_fixtures(hist: pd.DataFrame, fixtures: pd.DataFrame, trained: dict, 
             P[i], fuente[i] = model_p[i], "modelo"
         elif has_mk[i]:
             P[i], fuente[i] = mk[i], "casas"
+        elif has_elo[i]:
+            P[i], fuente[i] = elo[i], "Elo"
         else:
             P[i], fuente[i] = pub[i], "público"
     result = fixtures.copy()
