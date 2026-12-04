@@ -27,15 +27,18 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; QuinielaPersonalApp/1.0)", "A
 TZ = "Europe/Madrid"
 
 COMPETICIONES = {
-    "uefa.champions": "Champions League",
-    "uefa.europa": "Europa League",
-    "uefa.europa.conf": "Conference League",
-    "uefa.wchampions": "Champions femenina",
+    "esp.1": "Primera División", "esp.2": "Segunda División", "esp.w.1": "Liga F", "esp.copa_del_rey": "Copa del Rey",
+    "uefa.champions": "Champions League", "uefa.wchampions": "Champions femenina", "uefa.europa": "Europa League",
+    "uefa.europa.conf": "Conference League", "uefa.nations": "Nations League", "fifa.friendly": "Amistosos",
+    "uefa.euroq": "Clasificación Eurocopa",
 }
+FEMENINAS = {"uefa.wchampions", "esp.w.1"}
+SELECCIONES = {"uefa.nations", "fifa.friendly", "uefa.euroq"}
 ODDS_API_SPORT = {
-    "uefa.champions": "soccer_uefa_champs_league",
-    "uefa.europa": "soccer_uefa_europa_league",
-    "uefa.europa.conf": "soccer_uefa_europa_conference_league",
+    "esp.1": "soccer_spain_la_liga", "esp.2": "soccer_spain_segunda_division",
+    "uefa.champions": "soccer_uefa_champs_league", "uefa.wchampions": "soccer_uefa_champs_league_women",
+    "uefa.europa": "soccer_uefa_europa_league", "uefa.europa.conf": "soccer_uefa_europa_conference_league",
+    "uefa.nations": "soccer_uefa_nations_league",
 }
 
 
@@ -115,11 +118,18 @@ def fetch_competicion(slug: str, inicio, fin, timeout: int = 20) -> list[dict]:
 
 
 def fetch_partidos(slugs, inicio, fin) -> tuple[pd.DataFrame, list[str]]:
-    """Partidos de varias competiciones. Devuelve (tabla, avisos): un fallo de una no tumba las demás."""
+    """
+    Partidos de varias competiciones (peticiones en paralelo). Devuelve (tabla, avisos): un fallo de una
+    competición (o una dirección que ESPN no reconoce) no tumba las demás.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    slugs = list(slugs)
     filas, avisos = [], []
-    for slug in slugs:
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(slugs)))) as ex:
+        futuros = {s: ex.submit(fetch_competicion, s, inicio, fin) for s in slugs}
+    for s, f in futuros.items():
         try:
-            filas += fetch_competicion(slug, inicio, fin)
+            filas += f.result()
         except FuenteError as exc:
             avisos.append(str(exc))
     df = pd.DataFrame(filas)
@@ -213,21 +223,30 @@ def load_elo(fecha=None, timeout: int = 25) -> pd.DataFrame:
     raise FuenteError(f"ClubElo: {ultimo}")
 
 
-def map_club(nombre: str, elo: pd.DataFrame):
-    """Nombre de un club -> (nombre en ClubElo, Elo) o None."""
+def map_club_full(nombre: str, elo: pd.DataFrame):
+    """Nombre de un club -> (nombre en ClubElo, Elo, país) o None."""
     if elo is None or elo.empty:
         return None
     por_compacto = {compact(c): c for c in elo["Club"]}
     c = compact(nombre)
+    club = None
     for clave in (c, compact(ALIAS.get(c, ""))):
         if clave and clave in por_compacto:
             club = por_compacto[clave]
-            return club, float(elo.loc[elo["Club"] == club, "Elo"].iloc[0])
-    cerca = difflib.get_close_matches(c, list(por_compacto), n=1, cutoff=0.85)
-    if cerca:
-        club = por_compacto[cerca[0]]
-        return club, float(elo.loc[elo["Club"] == club, "Elo"].iloc[0])
-    return None
+            break
+    if club is None:
+        cerca = difflib.get_close_matches(c, list(por_compacto), n=1, cutoff=0.85)
+        club = por_compacto[cerca[0]] if cerca else None
+    if club is None:
+        return None
+    fila = elo.loc[elo["Club"] == club].iloc[0]
+    return club, float(fila["Elo"]), (str(fila["Country"]) if "Country" in elo.columns else "")
+
+
+def map_club(nombre: str, elo: pd.DataFrame):
+    """Nombre de un club -> (nombre en ClubElo, Elo) o None."""
+    r = map_club_full(nombre, elo)
+    return (r[0], r[1]) if r else None
 
 
 def elo_probs(elo_local: float, elo_visit: float, ventaja_local: float = 70.0, nu: float = 0.74) -> np.ndarray:
@@ -254,8 +273,8 @@ def estimar(df: pd.DataFrame, elo: pd.DataFrame | None, odds_events: dict[str, l
     odds_events = odds_events or {}
     P, fuente, texto, elo_l, elo_v = [], [], [], [], []
     for r in df.itertuples():
-        ml = map_club(r.local, elo) if (elo is not None and r.slug != "uefa.wchampions") else None
-        mv = map_club(r.visitante, elo) if (elo is not None and r.slug != "uefa.wchampions") else None
+        ml = map_club(r.local, elo) if (elo is not None and r.slug not in FEMENINAS) else None
+        mv = map_club(r.visitante, elo) if (elo is not None and r.slug not in FEMENINAS) else None
         p_elo = elo_probs(ml[1], mv[1]) if ml and mv else None
         ev = buscar_odds(odds_events.get(r.slug, []), r.local, r.visitante)
         p_casas = ev["probs"] if ev else r.odds_espn

@@ -468,16 +468,68 @@ def train_pipeline(hist: pd.DataFrame, progress=None) -> dict:
             "evaluation_market": evaluation_market, "n_matches": len(hist), "n_test": len(test)}
 
 
-def predict_fixtures(hist: pd.DataFrame, fixtures: pd.DataFrame, trained: dict, alpha: float = 0.5) -> pd.DataFrame:
+# Peso base de cada fuente (modelo propio, casas de apuestas, Elo) según el tipo de partido.
+# Razón: las casas suelen ser la fuente más fina; el modelo propio pesa más donde hay mucho histórico propio
+# (Primera/Segunda) y menos donde hay poco (Liga F, selecciones); el Elo ayuda donde el modelo no llega (Copa, Europa).
+PESOS_BASE = {
+    "Primera": (0.35, 0.50, 0.15), "Segunda": (0.40, 0.45, 0.15), "Liga F": (0.40, 0.60, 0.0),
+    "Selección": (0.25, 0.75, 0.0), "Copa del Rey": (0.20, 0.50, 0.30), "Europeo": (0.15, 0.55, 0.30),
+    "Otra": (0.20, 0.55, 0.25),
+}
+
+
+def tipo_competicion(label: str) -> str:
+    """'Champions League', 'Copa del Rey', 'Femenino (sin datos)'... -> clave de PESOS_BASE."""
+    s = (label or "").lower()
+    if "copa" in s:
+        return "Copa del Rey"
+    if "femen" in s or "liga f" in s or "(f)" in s:
+        return "Liga F"
+    if "selecci" in s or "nations" in s or "amistos" in s or "eurocopa" in s:
+        return "Selección"
+    if any(x in s for x in ("champions", "europa", "conference", "europeo")):
+        return "Europeo"
+    if "primera" in s:
+        return "Primera"
+    if "segunda" in s:
+        return "Segunda"
+    return "Otra"
+
+
+def pesos_competicion(label: str, trained: dict | None = None, auto: bool = True, manual: dict | None = None) -> dict:
     """
-    Probabilidades 1X2 de la jornada. `fixtures`: Home, Away (nombres del histórico) y opcionalmente
-    Date, pct_1/pct_X/pct_2 (público) y mkt_1/mkt_X/mkt_2 (casas de apuestas, en %).
-    Estimación final por partido ('fuente'):
-        modelo + casas : alpha * modelo + (1 - alpha) * casas   (equipos con histórico y cuotas)
-        modelo         : solo modelo                            (con histórico, sin cuotas)
-        casas          : solo cuotas de las casas               (equipo sin histórico)
-        Elo            : probabilidades por Elo (ClubElo)       (club europeo sin histórico ni cuotas)
-        público        : % del público, sin ventaja             (sin histórico ni cuotas)
+    Pesos {modelo, casas, elo} para un partido. En modo automático parten de PESOS_BASE y el peso del modelo se
+    ajusta con lo que midió la validación: si el modelo se acerca a las casas, pesa más; si se aleja, menos.
+    """
+    if not auto and manual:
+        return dict(manual)
+    modelo, casas, elo = PESOS_BASE[tipo_competicion(label)]
+    w = {"modelo": modelo, "casas": casas, "elo": elo}
+    ev = (trained or {}).get("evaluation_market")
+    if ev is not None and tipo_competicion(label) in ("Primera", "Segunda"):
+        try:
+            diff = float(ev.loc["DC + XGBoost calibrado", "log_loss"] - ev.loc["Mercado (casas, sin margen)", "log_loss"])
+            w["modelo"] *= float(np.clip(np.exp(-15 * diff), 0.5, 1.5))
+        except KeyError:
+            pass
+    return w
+
+
+def _fmt(v) -> str:
+    return " / ".join(f"{x * 100:.0f}%" for x in v)
+
+
+def predict_fixtures(hist: pd.DataFrame, fixtures: pd.DataFrame, trained: dict, alpha: float = 0.5,
+                     comps=None, auto: bool = False, w_elo: float = 0.15) -> pd.DataFrame:
+    """
+    Probabilidades 1X2 de cada partido combinando TODAS las fuentes disponibles:
+        modelo : tu modelo (Dixon-Coles + XGBoost), si ambos equipos tienen histórico
+        casas  : cuotas de casas de apuestas sin margen (columnas mkt_1/X/2, en %)
+        Elo    : probabilidades por Elo de ClubElo (columnas elo_1/X/2, en %)
+        público: % del público (pct_1/X/2), solo si no hay ninguna de las anteriores (sin ventaja posible)
+    Pesos: automáticos por tipo de partido (auto=True, ver PESOS_BASE) o manuales (alpha = modelo frente a casas,
+    w_elo = peso del Elo). `comps` = etiqueta de competición de cada partido.
+    Devuelve P1/PX/P2, `fuente` (qué fuentes se mezclaron), `pesos` y `por_que` (explicación).
     """
     dc = trained["dc"]
     with warnings.catch_warnings():
@@ -486,6 +538,7 @@ def predict_fixtures(hist: pd.DataFrame, fixtures: pd.DataFrame, trained: dict, 
     model_p = trained["final"].predict_proba(fx)
     n = len(fixtures)
     known = (fixtures.Home.isin(dc.attack_) & fixtures.Away.isin(dc.attack_)).to_numpy()
+    comps = list(comps) if comps is not None else [""] * n
 
     def norm_cols(cols):
         if not set(cols) <= set(fixtures.columns):
@@ -498,26 +551,39 @@ def predict_fixtures(hist: pd.DataFrame, fixtures: pd.DataFrame, trained: dict, 
     pub = np.where(has_pub[:, None], pub, 1 / 3)
     mk, has_mk = norm_cols(["mkt_1", "mkt_X", "mkt_2"])
     elo, has_elo = norm_cols(["elo_1", "elo_X", "elo_2"])
+    manual = {"modelo": alpha, "casas": 1 - alpha, "elo": w_elo}
 
     P = np.empty((n, 3))
-    fuente = np.empty(n, dtype=object)
+    fuente, pesos_txt, por_que = [], [], []
     for i in range(n):
-        if known[i] and has_mk[i]:
-            P[i], fuente[i] = alpha * model_p[i] + (1 - alpha) * mk[i], "modelo + casas"
-        elif known[i]:
-            P[i], fuente[i] = model_p[i], "modelo"
-        elif has_mk[i]:
-            P[i], fuente[i] = mk[i], "casas"
-        elif has_elo[i]:
-            P[i], fuente[i] = elo[i], "Elo"
-        else:
-            P[i], fuente[i] = pub[i], "público"
+        srcs = {}
+        if known[i]:
+            srcs["modelo"] = model_p[i]
+        if has_mk[i]:
+            srcs["casas"] = mk[i]
+        if has_elo[i]:
+            srcs["Elo"] = elo[i]
+        if not srcs:
+            P[i] = pub[i]
+            fuente.append("público")
+            pesos_txt.append("")
+            por_que.append("No hay modelo, cuotas ni Elo para este partido: uso lo que juega el público, así que no hay ventaja posible.")
+            continue
+        w = pesos_competicion(comps[i], trained, auto, manual)
+        clave = {"modelo": "modelo", "casas": "casas", "Elo": "elo"}
+        pos = {k: w.get(clave[k], 0) for k in srcs if w.get(clave[k], 0) > 0} or {k: 1.0 for k in srcs}
+        tot = sum(pos.values())
+        P[i] = sum(v / tot * srcs[k] for k, v in pos.items())
+        fuente.append(" + ".join(pos))
+        pesos_txt.append(" · ".join(f"{k} {v / tot:.0%}" for k, v in pos.items()))
+        partes = [f"{k}: {_fmt(srcs[k])}" for k in srcs]
+        por_que.append(" | ".join(partes) + (f" → mezcla {pesos_txt[-1]} = {_fmt(P[i])}" if len(pos) > 1 else ""))
     result = fixtures.copy()
     result[["P1", "PX", "P2"]] = P.round(4)
     result[["mod_1", "mod_X", "mod_2"]] = model_p.round(4)
     result[["DC_1", "DC_X", "DC_2"]] = fx[["dc_p1", "dc_px", "dc_p2"]].round(3).to_numpy()
     result["sin_historico"] = ~known
-    result["fuente"] = fuente
+    result["fuente"], result["pesos"], result["por_que"] = fuente, pesos_txt, por_que
     return result
 
 

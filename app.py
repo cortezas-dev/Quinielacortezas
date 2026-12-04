@@ -12,6 +12,7 @@ Qué hace, de principio a fin:
 Archivos necesarios en la misma carpeta: quiniela_model.py, quiniela_optimizer.py, quiniela_scraper.py,
 quiniela_ligaf.py, quiniela_selecciones.py, requirements.txt
 """
+import difflib
 import hmac
 import html as _html
 import re
@@ -81,13 +82,13 @@ st.markdown("""
 /* ---- tarjetas de partido ---- */
 .mcard{border:1px solid rgba(128,128,128,.3);border-left:7px solid #868e96;border-radius:14px;padding:10px 13px;margin-bottom:10px}
 .mcard.Primera{border-left-color:#1c7ed6}.mcard.Segunda{border-left-color:#0ca678}.mcard.LigaF{border-left-color:#d6336c}
-.mcard.Selección{border-left-color:#37b24d}.mcard.EuropeoElo{border-left-color:#5c7cfa}.mcard.Champ{border-left-color:#3b5bdb}.mcard.Pleno{border-left-color:#f59f00}
+.mcard.Selección{border-left-color:#37b24d}.mcard.EuropeoElo{border-left-color:#5c7cfa}.mcard.Europeo{border-left-color:#5c7cfa}.mcard.CopadelRey{border-left-color:#e8590c}.mcard.Champ{border-left-color:#3b5bdb}.mcard.Pleno{border-left-color:#f59f00}
 .mtop{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:7px}
 .mnum{background:#7048e8;color:#fff;border-radius:50%;width:26px;height:26px;display:inline-flex;align-items:center;
   justify-content:center;font-size:13px;font-weight:800;flex:none}
 .when{background:rgba(245,159,0,.18);border:1px solid rgba(245,159,0,.55);border-radius:8px;padding:1px 8px;font-size:12px;font-weight:700}
 .tag{font-size:10px;padding:2px 9px;border-radius:10px;color:#fff;font-weight:700;background:#868e96}
-.t-EuropeoElo{background:#5c7cfa}.t-Champions{background:#3b5bdb}.t-Primera{background:#1c7ed6}.t-Segunda{background:#0ca678}.t-LigaF{background:#d6336c}.t-Selección{background:#37b24d}
+.t-EuropeoElo{background:#5c7cfa}.t-Europeo{background:#5c7cfa}.t-CopadelRey{background:#e8590c}.t-Champions{background:#3b5bdb}.t-Primera{background:#1c7ed6}.t-Segunda{background:#0ca678}.t-LigaF{background:#d6336c}.t-Selección{background:#37b24d}
 .src{font-size:10px;padding:2px 8px;border-radius:10px;border:1px dashed rgba(128,128,128,.7)}
 .teams{display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:end;margin-bottom:6px}
 .team{font-weight:800;font-size:14px;line-height:1.2}
@@ -163,7 +164,7 @@ def cargar_elo(dia: str) -> pd.DataFrame:
     return qc.load_elo(dia)
 
 
-@st.cache_data(ttl=900, show_spinner=False)
+@st.cache_data(ttl=3 * 3600, show_spinner=False)
 def cargar_odds(slugs: tuple, clave: str) -> dict:
     out = {}
     for s in slugs:
@@ -217,15 +218,34 @@ def clase(comp: str) -> str:
     return re.sub(r"[^A-Za-zÁ-úñ]", "", comp)
 
 
-FUENTES = {
-    "modelo + casas": "Mezcla tu modelo estadístico con las probabilidades de las casas de apuestas. Es la estimación más fiable.",
-    "modelo": "Solo tu modelo estadístico: este partido no tiene cuotas de casas de apuestas.",
-    "casas": "No hay histórico de alguno de los equipos: uso las probabilidades de las casas de apuestas.",
-    "Elo": "No hay histórico propio ni cuotas, pero sí la fuerza de los clubes (ClubElo): de ahí sale el porcentaje.",
-    "Elo + casas": "Mezcla la fuerza de los clubes (ClubElo) con las probabilidades de las casas de apuestas.",
-    "público": "No hay histórico ni cuotas: uso lo que juega el público. No puede haber ventaja en este partido.",
+def css_tipo(comp: str) -> str:
+    """Clase de color según el tipo de competición (Primera, Segunda, Liga F, Selección, Copa del Rey, Europeo)."""
+    t = qm.tipo_competicion(comp)
+    return clase(t) if t != "Otra" else "Otra"
+
+
+PARTES = {
+    "modelo": "tu modelo estadístico (Dixon-Coles + XGBoost) entrenado con resultados históricos",
+    "casas": "las probabilidades implícitas de las cuotas de casas de apuestas (sin su margen)",
+    "Elo": "la fuerza de los clubes según ClubElo (ventaja de casa incluida)",
 }
+
+
+def explica_fuente(f: str) -> str:
+    if f == "público":
+        return "No hay modelo, cuotas ni Elo: uso lo que juega el público. No puede haber ventaja en este partido."
+    partes = [PARTES[p] for p in f.split(" + ") if p in PARTES]
+    if not partes:
+        return "No hay datos para estimar este partido."
+    return ("Estimación basada en " if len(partes) == 1 else "Mezcla de ") + ", ".join(partes) + ". El peso de cada una lo decide la app según el tipo de partido."
+
+
 COMPS = {
+    "Copa del Rey": "Copa del Rey (detectada porque juegan clubes españoles de distinta categoría). Se estima con Elo y cuotas.",
+    "Europeo": "Club de otra liga europea (Champions, Europa League…). Se estima con su Elo y las cuotas.",
+    "Primera División": "Primera División masculina.", "Segunda División": "Segunda División masculina.",
+    "Nations League": "Selecciones: Nations League.", "Amistosos": "Selecciones: partidos amistosos.",
+    "Clasificación Eurocopa": "Selecciones: clasificación para la Eurocopa.",
     "Europeo (Elo)": "Club de otra liga europea: se estima con su Elo (ClubElo) porque no hay histórico propio.",
     "Champions League": "Champions League masculina.", "Europa League": "Europa League masculina.",
     "Conference League": "Conference League masculina.", "Champions femenina": "Champions League femenina.",
@@ -256,7 +276,7 @@ def columna_html(n_col, code, fav, pleno, detalle, loc, vis, Pa, pleno_ayuda="")
     return f'<div class="qcol"><h4>Columna {n_col} <span class="muted">· {cab}</span></h4><div class="chips">{chips}</div></div>'
 
 
-def partido_html(i, loc, vis, comp, cuando_txt, P, S, fuente) -> str:
+def partido_html(i, loc, vis, comp, cuando_txt, P, S, fuente, por_que="") -> str:
     seg = "".join(f'<div class="c{s}" style="flex:{max(p, 0.08):.3f}">{pct(p)}</div>' for s, p in zip(SIGNOS, P))
     estrellas = [f"{s} ({pct(P[j])} frente a {pct(S[j])} del público)" for j, s in enumerate(SIGNOS)
                  if P[j] / S[j] >= 1.3 and P[j] >= 0.10]
@@ -266,11 +286,11 @@ def partido_html(i, loc, vis, comp, cuando_txt, P, S, fuente) -> str:
                  f'{tip("Valor: la estimación supera en un 30 % o más lo que juega el público. Si acierta, el premio se reparte entre menos gente.")}</span>')
     comp_tip = COMPS.get(comp, "Sin histórico propio para este partido: no se puede estimar con el modelo.")
     return (
-        f'<div class="mcard {clase(comp)}">'
+        f'<div class="mcard {css_tipo(comp)}">'
         f'<div class="mtop"><span class="mnum tip">{i}{tip("Número del partido en el boleto de La Quiniela.")}</span>'
         f'<span class="when tip">🕒 {esc(cuando_txt)}{tip("Día y hora del partido según la web de La Quiniela.")}</span>'
-        f'<span class="tag t-{clase(comp)} tip">{esc(comp)}{tip(comp_tip)}</span>'
-        f'<span class="src tip">{esc(fuente)}{tip(FUENTES.get(fuente, ""))}</span></div>'
+        f'<span class="tag t-{css_tipo(comp)} tip">{esc(comp)}{tip(comp_tip)}</span>'
+        f'<span class="src tip">{esc(fuente)}{tip(explica_fuente(fuente))}</span></div>'
         f'<div class="teams"><div class="team">{esc(loc)}</div><div class="vs">VS</div><div class="team r">{esc(vis)}</div></div>'
         f'<div class="bar">{seg}</div>'
         f'<div class="pcts">'
@@ -279,7 +299,8 @@ def partido_html(i, loc, vis, comp, cuando_txt, P, S, fuente) -> str:
         f'<div class="c"><i>Gana {esc(vis)}</i>{pct(P[2])}{tip(f"Probabilidad estimada de que gane {vis} (signo 2).")}</div></div>'
         f'<div class="pub tip">Lo que juega el público: 1 → {pct(S[0])} · X → {pct(S[1])} · 2 → {pct(S[2])}{valor}'
         f'{tip("Porcentaje de quinielistas que pone cada signo. Si tu estimación es mucho mayor que el público, ese signo tiene valor.")}</div>'
-        f'</div>')
+        + (f'<details class="why"><summary>¿Por qué estos porcentajes?</summary>{esc(por_que)}</details>' if por_que else "")
+        + '</div>')
 
 
 def pleno_html(loc, vis, cuando_txt, Pp, Sp) -> str:
@@ -310,8 +331,8 @@ def champ_html(r) -> str:
     ronda = (f'<span class="tag tip" style="background:#868e96">{esc(r.ronda)}{tip("Jornada o ronda de la competición.")}</span>'
              if r.ronda else "")
     cab = (f'<div class="mtop"><span class="when tip">🕒 {r.kickoff:%H:%M}{tip("Hora peninsular española del inicio del partido.")}</span>'
-           f'<span class="tag t-Champions tip">{esc(r.competicion)}{tip(COMPS.get(r.competicion, ""))}</span>{ronda}'
-           f'<span class="src tip">{esc(r.fuente)}{tip(FUENTES.get(r.fuente, "No hay datos para estimar este partido."))}</span>{estado}</div>')
+           f'<span class="tag t-{css_tipo(r.competicion)} tip">{esc(r.competicion)}{tip(COMPS.get(r.competicion, ""))}</span>{ronda}'
+           f'<span class="src tip">{esc(r.fuente)}{tip(explica_fuente(r.fuente))}</span>{estado}</div>')
     hay_marcador = r.estado != "pre" and pd.notna(r.goles_l) and pd.notna(r.goles_v)
     centro = f"{int(r.goles_l)}–{int(r.goles_v)}" if hay_marcador else "VS"
     equipos = (f'<div class="teams"><div class="team">{esc(r.local)}</div><div class="score">{centro}</div>'
@@ -327,7 +348,7 @@ def champ_html(r) -> str:
                   f'<div class="b"><i>Empate</i>{pct(P[1])}{tip("Probabilidad estimada de empate a los 90 minutos.")}</div>'
                   f'<div class="c"><i>Gana {esc(r.visitante)}</i>{pct(P[2])}{tip(f"Probabilidad estimada de que gane {r.visitante} en los 90 minutos.")}</div></div>'
                   f'<details class="why"><summary>¿Por qué estos porcentajes?</summary>{esc(r.por_que)}</details>')
-    return f'<div class="mcard Champ">{cab}{equipos}{cuerpo}</div>'
+    return f'<div class="mcard {css_tipo(r.competicion)}">{cab}{equipos}{cuerpo}</div>'
 
 
 def kpi(clase_css, titulo, valor, ayuda) -> str:
@@ -351,12 +372,28 @@ except Exception as exc:
 lae_pendiente = bool(jornada) and bool(jornada["partidos"][["lae_1", "lae_X", "lae_2"]].isna().any(axis=1).all())
 hero_box = st.container()
 banner = st.container()
-tab_cols, tab_part, tab_champ, tab_aj, tab_ayuda = st.tabs(["🎟️ Mis columnas", "📋 Partidos", "🏆 Champions", "⚙️ Ajustes", "📖 Ayuda"])
+tab_cols, tab_part, tab_champ, tab_aj, tab_ayuda = st.tabs(["🎟️ Mis columnas", "📋 Partidos", "📅 Agenda", "⚙️ Ajustes", "📖 Ayuda"])
 
 # --------------------------------------------------------------------------------------
 # AJUSTES (se definen antes de calcular)
 # --------------------------------------------------------------------------------------
 with tab_aj:
+    st.markdown('<div class="sec">🤖 Modo automático</div>', unsafe_allow_html=True)
+    auto_mode = st.toggle("Que la app decida sola (recomendado)", value=True,
+                          help="La app reconoce el tipo de cada partido (Primera, Segunda, Liga F, Copa del Rey, Champions, selecciones…) "
+                               "y elige cuánto pesan el modelo, las casas de apuestas y el Elo en cada caso. Apágalo para fijar los pesos tú.")
+    st.caption("En automático no tienes que tocar nada: cada partido usa la mezcla de fuentes que mejor funciona para su tipo, "
+               "y la mezcla se ajusta con lo que mide la validación del modelo.")
+    resumen_pesos = st.container()
+    st.markdown('<div class="sec azul">🧠 Pesos manuales</div>', unsafe_allow_html=True)
+    st.caption("Solo se usan si apagas el modo automático.")
+    alpha = st.slider("Peso de mi modelo frente a las casas de apuestas (%)", 0, 100, 50, disabled=auto_mode,
+                      help="Las casas suelen afinar mejor que un modelo casero; mezclar ambos reduce errores. "
+                           "100 = solo modelo, 0 = solo casas.") / 100
+    w_elo = st.slider("Peso del Elo (%)", 0, 50, 15, disabled=auto_mode,
+                      help="Cuánto cuenta la fuerza de los clubes (ClubElo) cuando está disponible.") / 100
+    peso_man = st.slider("Peso de la estimación frente al público (%)", 50, 100, 90, disabled=auto_mode,
+                         help="Encoge ligeramente la estimación hacia el público para no fiarte de diferencias exageradas.") / 100
     st.markdown('<div class="sec verde">💶 Bote y reparto</div>', unsafe_allow_html=True)
     bote = st.number_input("Bote / premio máximo en juego (€)", min_value=0, step=100_000,
                            value=int((jornada or {}).get("premio_max") or 1_000_000),
@@ -364,12 +401,6 @@ with tab_aj:
     recaud = st.number_input("Recaudación estimada de la jornada (€)", min_value=100_000, step=100_000, value=3_500_000,
                              help="Orden de magnitud real: ~3,5 M€ (jornada del 11-oct-2026). Mira la última nota de prensa de LAE.")
     precio = st.number_input("Precio por columna (€)", min_value=0.10, step=0.05, value=0.75)
-    st.markdown('<div class="sec azul">🧠 Cómo combino las fuentes</div>', unsafe_allow_html=True)
-    alpha = st.slider("Peso de mi modelo frente a las casas de apuestas (%)", 0, 100, 50,
-                      help="Las casas suelen afinar mejor que un modelo casero; mezclar ambos reduce errores. "
-                           "100 = solo modelo, 0 = solo casas.") / 100
-    peso = st.slider("Peso de esa estimación frente al público (%)", 50, 100, 90,
-                     help="Encoge ligeramente la estimación hacia el público para no fiarte de diferencias exageradas.") / 100
     st.markdown('<div class="sec rosa">🛡️ Filtros anti-quimeras</div>', unsafe_allow_html=True)
     min_signo = st.slider("Probabilidad mínima por signo (%)", 0, 30, 10,
                           help="Descarta signos con menos de esta probabilidad estimada.") / 100
@@ -385,18 +416,19 @@ with tab_aj:
                           format_func=lambda x: "más probable" if x == "probable" else "de mejor valor (poco jugado)",
                           help="«Más probable» da más opciones de acertarlo. «De mejor valor» busca marcadores que juega poca gente: "
                                "si aciertas, el bote se reparte entre menos acertantes, pero es menos probable acertarlo.")
-    st.markdown('<div class="sec naranja">🗂️ Datos</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sec naranja">🗂️ Datos y fuentes</div>', unsafe_allow_html=True)
     auto_f = st.checkbox("Liga F automática (Wikipedia)", value=True)
     auto_sel = st.checkbox("Selecciones automáticas (resultados internacionales)", value=True)
-    auto_elo = st.checkbox("Fuerza de clubes europeos (ClubElo)", value=True,
-                           help="Sirve para estimar partidos de clubes sin histórico propio (p. ej. Champions) a partir de su Elo.")
+    auto_elo = st.checkbox("Fuerza de clubes (ClubElo)", value=True,
+                           help="Mejora Copa del Rey, Champions y clubes sin histórico propio, y es una tercera opinión en Primera y Segunda.")
     try:
         _clave0 = str(st.secrets.get("ODDS_API_KEY", ""))
     except Exception:
         _clave0 = ""
     odds_key = st.text_input("Clave de The Odds API (opcional)", value=_clave0, type="password",
-                             help="Si la pones, la pestaña Champions usa las cuotas de muchas casas de apuestas (mejor precisión). "
-                                  "Puedes guardarla en Settings > Secrets como ODDS_API_KEY.")
+                             help="Si la pones, la Agenda usa las cuotas de muchas casas (más precisión). Cada consulta gasta créditos "
+                                  "(el plan gratuito da 500 al mes): la app consulta solo las competiciones con partidos y guarda "
+                                  "el resultado 3 horas. Puedes guardarla en Settings > Secrets como ODDS_API_KEY.")
     st.caption("Opcional: sube tu propio CSV de partidos (Date, Home, Away, HG, AG). "
                "Para dejarlo fijo, súbelo a GitHub como `liga_f.csv`.")
     subido = st.file_uploader("CSV de partidos", type="csv")
@@ -457,6 +489,16 @@ with banner:
 known = sorted(set(hist.Home) | set(hist.Away))
 comp_de = qm.team_competitions(hist)
 opciones = [SIN_HIST] + known
+known_set = set(known)
+
+elo_df = None
+if auto_elo:
+    try:
+        elo_df = cargar_elo(pd.Timestamp.today().strftime("%Y-%m-%d"))
+    except Exception as exc:
+        with banner:
+            st.warning(f"ClubElo: no pude descargarlo ({exc}). Sin él, Copa del Rey, Champions y clubes sin histórico "
+                       "se estimarán solo con cuotas (o con el público, sin ventaja).")
 
 # --------------------------------------------------------------------------------------
 # PARTIDOS (tarjetas + corrección manual)
@@ -553,15 +595,31 @@ with tab_cols:
     resultados = st.container()
 
 # --------------------------------------------------------------------------------------
-# CHAMPIONS Y COMPETICIONES EUROPEAS
+# AGENDA DE COMPETICIONES (Primera, Segunda, Liga F, Copa, Champions, selecciones…)
 # --------------------------------------------------------------------------------------
+
+
+def map_evento(nombre: str, fem: bool, sel: bool):
+    """Nombre de un equipo de la agenda (ESPN) -> nombre en el histórico, o None."""
+    if fem:
+        return qs._map_fem(nombre, [k for k in known if k.startswith("F:")])
+    if sel:
+        cn = qc.compact(nombre)
+        pool = {qc.compact(k[2:]): k for k in known if k.startswith("S:")}
+        if cn in pool:
+            return pool[cn]
+        cerca = difflib.get_close_matches(cn, list(pool), n=1, cutoff=0.85)
+        return pool[cerca[0]] if cerca else None
+    return qs.map_team(nombre, known)
+
+
 with tab_champ:
-    st.markdown('<div class="sec azul">🏆 Competiciones europeas</div>', unsafe_allow_html=True)
-    st.caption("Partidos, hora (peninsular española) y probabilidad de que gane cada equipo. "
-               "Pasa el ratón (o toca) sobre cualquier etiqueta para ver para qué sirve.")
+    st.markdown('<div class="sec azul">📅 Agenda: partidos, horas y % de victoria</div>', unsafe_allow_html=True)
+    st.caption("La app busca sola los partidos de cada competición y calcula la probabilidad de cada resultado con la mejor "
+               "mezcla de fuentes para ese tipo de partido. Hora peninsular española. Pasa el ratón (o toca) sobre cualquier etiqueta.")
     nombres_comp = list(qc.COMPETICIONES.values())
     elegidas = st.multiselect("Competiciones", nombres_comp, default=nombres_comp,
-                              help="Elige qué competiciones quieres ver. Si hoy solo juega una, solo saldrá esa.")
+                              help="Solo saldrán las que tengan partidos en el rango elegido.")
     rango = st.radio("Días", ["Hoy", "Hoy y mañana", "Próximos 7 días"], index=2, horizontal=True)
     hoy = pd.Timestamp.now(tz=qc.TZ).normalize()
     extra_dias = {"Hoy": 0, "Hoy y mañana": 1, "Próximos 7 días": 6}[rango]
@@ -572,46 +630,71 @@ with tab_champ:
         with st.spinner("Buscando partidos…"):
             partidos, av_champ = cargar_champ(slugs, hoy.strftime("%Y-%m-%d"),
                                               (hoy + pd.Timedelta(days=extra_dias)).strftime("%Y-%m-%d"))
-        for t_ in av_champ:
-            st.warning(f"No pude leer: {t_}")
         if not partidos.empty:
             partidos = partidos[(partidos.kickoff >= hoy) & (partidos.kickoff < hoy + pd.Timedelta(days=extra_dias + 1))]
         if partidos.empty:
-            st.info("No hay partidos de estas competiciones en el rango elegido (o la fuente no respondió). "
-                    "Prueba con «Próximos 7 días».")
+            if av_champ and len(av_champ) >= len(slugs):
+                st.warning("No pude leer ninguna competición (ESPN no respondió). Prueba más tarde con «Recargar» en Ajustes.")
+            else:
+                st.info("No hay partidos de estas competiciones en el rango elegido. Prueba con «Próximos 7 días».")
         else:
-            elo_c = None
-            if auto_elo:
-                try:
-                    elo_c = cargar_elo(hoy.strftime("%Y-%m-%d"))
-                except Exception as exc:
-                    st.warning(f"ClubElo: no pude descargarlo ({exc}). Solo se usarán cuotas si las hay.")
-            odds = cargar_odds(tuple(s for s in slugs if s in qc.ODDS_API_SPORT), odds_key) if odds_key else {}
-            est = qc.estimar(partidos, elo_c, odds, alpha=alpha)
-            con_prob = int(est.P1.notna().sum())
-            st.markdown(f"**{len(est)} partidos** · {con_prob} con probabilidad estimada"
-                        + (f" · {len(est) - con_prob} sin datos suficientes" if con_prob < len(est) else ""))
-            est["dia"] = est.kickoff.dt.strftime("%Y-%m-%d")
+            usar_slugs = tuple(s for s in partidos.slug.unique() if s in qc.ODDS_API_SPORT)
+            odds = cargar_odds(usar_slugs, odds_key) if (odds_key and usar_slugs) else {}
+            filas, comps_ag = [], []
+            for r in partidos.itertuples():
+                fem, sel = r.slug in qc.FEMENINAS, r.slug in qc.SELECCIONES
+                h, v = map_evento(r.local, fem, sel), map_evento(r.visitante, fem, sel)
+                ev_o = qc.buscar_odds(odds.get(r.slug, []), r.local, r.visitante) if odds else None
+                casas = ev_o["probs"] if ev_o else r.odds_espn
+                fila = {"Home": h or f"{r.local}|L", "Away": v or f"{r.visitante}|V",
+                        "Date": r.kickoff.tz_localize(None).normalize(),
+                        "mkt_1": 0.0, "mkt_X": 0.0, "mkt_2": 0.0, "elo_1": 0.0, "elo_X": 0.0, "elo_2": 0.0}
+                if casas is not None:
+                    fila.update(mkt_1=casas[0] * 100, mkt_X=casas[1] * 100, mkt_2=casas[2] * 100)
+                if elo_df is not None and not fem and not sel:
+                    ml, mv = qc.map_club_full(r.local, elo_df), qc.map_club_full(r.visitante, elo_df)
+                    if ml and mv:
+                        pe = qc.elo_probs(ml[1], mv[1]) * 100
+                        fila.update(elo_1=pe[0], elo_X=pe[1], elo_2=pe[2])
+                filas.append(fila)
+                comps_ag.append(r.competicion)
+            est = qm.predict_fixtures(hist, pd.DataFrame(filas), trained, alpha=alpha, comps=comps_ag,
+                                      auto=auto_mode, w_elo=w_elo)
+            vista = partidos.reset_index(drop=True).copy()
+            vista[["P1", "PX", "P2"]] = est[["P1", "PX", "P2"]].to_numpy()
+            vista["fuente"], vista["por_que"] = est["fuente"].to_numpy(), est["por_que"].to_numpy()
+            sin_dato = (vista.fuente == "público").to_numpy()
+            vista.loc[sin_dato, ["P1", "PX", "P2"]] = np.nan
+            vista.loc[sin_dato, "fuente"] = "sin datos"
+            con_prob = int((~sin_dato).sum())
+            st.markdown(f"**{len(vista)} partidos** · {con_prob} con probabilidad estimada"
+                        + (f" · {len(vista) - con_prob} sin datos suficientes" if con_prob < len(vista) else ""))
+            vista["dia"] = vista.kickoff.dt.strftime("%Y-%m-%d")
             html_c = ""
-            for dia, grupo in est.groupby("dia", sort=True):
+            for dia, grupo in vista.groupby("dia", sort=True):
                 d = pd.Timestamp(dia)
                 es_hoy = d.date() == hoy.date()
                 html_c += (f'<div class="day">{DIAS_ES[d.weekday()]} {d:%d/%m}'
                            f'{"<span class=hoy>HOY</span>" if es_hoy else ""}</div>')
                 html_c += "".join(champ_html(r) for r in grupo.itertuples())
             st.markdown(html_c, unsafe_allow_html=True)
+        if av_champ and not partidos.empty:
+            with st.expander(f"Fuentes que no respondieron ({len(av_champ)})"):
+                st.caption("Normal si una competición no tiene partidos o ESPN no la reconoce. El resto funciona igual.")
+                for t_ in av_champ:
+                    st.write("· " + t_)
     with st.expander("ℹ️ ¿Cómo se calcula el % de victoria y para qué sirve cada cosa?"):
         st.markdown("""
 - **Hora**: la del inicio del partido en horario peninsular español (la fuente da la hora UTC y la convierto).
 - **Barra y porcentajes**: probabilidad de que gane el local, haya empate o gane el visitante **en los 90 minutos**
-  (no cuenta prórroga ni penaltis).
-- **Elo**: una puntuación de fuerza de cada club (ClubElo). La diferencia entre dos equipos, más unos 70 puntos de ventaja
-  por jugar en casa, se convierte en probabilidades: cuanto más igualados, más probable el empate.
-- **Casas**: probabilidades implícitas de las cuotas de las casas de apuestas, quitando su margen. Suelen ser muy finas.
-- **Elo + casas**: mezcla de ambas (el peso se cambia en Ajustes). Es lo más fiable. Si solo hay una, se usa esa.
-- **¿Por qué estos porcentajes?**: cada tarjeta enseña los Elo, las cuotas y cómo se mezclan, para que veas de dónde sale el número.
+  (sin prórroga ni penaltis).
+- **Modelo**: tu modelo estadístico propio (Primera, Segunda, Liga F y selecciones, donde hay histórico).
+- **Casas**: probabilidades implícitas de las cuotas, quitando su margen. Suelen ser muy finas.
+- **Elo**: fuerza de cada club (ClubElo). La diferencia, más unos 70 puntos por jugar en casa, se convierte en probabilidades.
+- **Mezcla automática**: cada partido combina las fuentes que tiene, con un peso distinto según su tipo (por ejemplo, en
+  Copa del Rey pesan más el Elo y las casas; en Primera, el modelo también). Mira «¿Por qué estos porcentajes?» en cada tarjeta.
 - **En juego / Final**: el marcador es el actual o el definitivo. Los porcentajes son los de antes del partido.
-- **Champions femenina**: no hay Elo para fútbol femenino; solo tendrá porcentaje si hay cuotas.
+- **Sin datos**: si no hay modelo, cuotas ni Elo (p. ej. Champions femenina sin cuotas), no se inventa un porcentaje.
 """)
 
 # --------------------------------------------------------------------------------------
@@ -635,26 +718,46 @@ if (fixtures[["pct_1", "pct_X", "pct_2"]].sum(axis=1) <= 0).any():
         st.warning("Hay partidos con los tres porcentajes del público a 0. Revísalos en la pestaña «Partidos».")
     st.stop()
 
+# Elo de los clubes masculinos de la jornada (tercera fuente; única para Copa del Rey y clubes sin histórico)
 for c_ in ("elo_1", "elo_X", "elo_2"):
     fixtures[c_] = 0.0
 elo_ok = np.zeros(n, dtype=bool)
-known_set = set(known)
-pend = [i for i in range(n) if (fixtures.Home.iloc[i] not in known_set or fixtures.Away.iloc[i] not in known_set)
-        and "(F)" not in f"{locales[i]} {visitantes[i]}".upper()]
-if auto_elo and pend:
-    try:
-        elo_df = cargar_elo(pd.Timestamp.today().strftime("%Y-%m-%d"))
-        for i in pend:
-            ml, mv = qc.map_club(locales[i], elo_df), qc.map_club(visitantes[i], elo_df)
-            if ml and mv:
-                fixtures.loc[fixtures.index[i], ["elo_1", "elo_X", "elo_2"]] = qc.elo_probs(ml[1], mv[1]) * 100
-                elo_ok[i] = True
-    except Exception as exc:
-        with banner:
-            st.warning(f"ClubElo: no pude descargarlo ({exc}). Los clubes sin histórico se estimarán con cuotas o público.")
+paises = [("", "")] * n
+for i_ in range(n):
+    nom = f"{locales[i_]} {visitantes[i_]}"
+    if elo_df is None or "(F)" in nom.upper() or " FEM" in nom.upper() \
+            or qsel.is_seleccion_name(locales[i_]) or qsel.is_seleccion_name(visitantes[i_]):
+        continue
+    ml, mv = qc.map_club_full(locales[i_], elo_df), qc.map_club_full(visitantes[i_], elo_df)
+    if ml and mv:
+        fixtures.loc[fixtures.index[i_], ["elo_1", "elo_X", "elo_2"]] = qc.elo_probs(ml[1], mv[1]) * 100
+        elo_ok[i_] = True
+        paises[i_] = (ml[2], mv[2])
+
+
+def comp_partido(i_: int) -> str:
+    """Detecta sola la competición de un partido a partir de dónde está cada equipo."""
+    h, a_ = fixtures.Home.iloc[i_], fixtures.Away.iloc[i_]
+    ch, ca = comp_de.get(h), comp_de.get(a_)
+    nombre = f"{locales[i_]} {visitantes[i_]}".upper()
+    if ch and ca:
+        if ch == ca:
+            return ch
+        if {ch, ca} <= {"Primera", "Segunda"}:
+            return "Copa del Rey"
+        return f"{ch}/{ca}"
+    if "(F)" in nombre or " FEM" in nombre:
+        return "Femenino (sin datos)"
+    if elo_ok[i_]:
+        return "Copa del Rey" if paises[i_] == ("ESP", "ESP") else "Europeo"
+    return "Sin datos"
+
+
+comp_part = [comp_partido(i_) for i_ in range(n)]
+peso = (0.90 if not lae_pendiente else 0.97) if auto_mode else peso_man
 
 with st.spinner("Calculando…"):
-    result = qm.predict_fixtures(hist, fixtures, trained, alpha=alpha)
+    result = qm.predict_fixtures(hist, fixtures, trained, alpha=alpha, comps=comp_part, auto=auto_mode, w_elo=w_elo)
     Pa, S = qo.prepare_arrays(result, peso)
     fav = Pa.argmax(axis=1)
 
@@ -676,18 +779,20 @@ with st.spinner("Calculando…"):
     except ValueError as exc:
         cols, error_opt = None, str(exc)
 
-
-def comp_partido(h, a, nombre, con_elo=False):
-    ch, ca = comp_de.get(h), comp_de.get(a)
-    if ch and ca:
-        return ch if ch == ca else f"{ch}/{ca}"
-    if con_elo:
-        return "Europeo (Elo)"
-    return "Femenino (sin datos)" if "(F)" in nombre.upper() else "Sin datos"
-
-
-comp_part = [comp_partido(h, a, f"{l} {v}", elo_ok[i]) for i, (h, a, l, v) in
-             enumerate(zip(fixtures.Home, fixtures.Away, locales, visitantes))]
+# Resumen (en Ajustes) de qué pesos está aplicando la app en esta jornada
+with resumen_pesos:
+    manual_ = {"modelo": alpha, "casas": 1 - alpha, "elo": w_elo}
+    filas_p = []
+    for tipo_, cnt_ in pd.Series([qm.tipo_competicion(c) for c in comp_part]).value_counts().items():
+        w_ = qm.pesos_competicion(tipo_, trained, auto_mode, manual_)
+        tot_ = sum(w_.values()) or 1
+        filas_p.append({"Tipo de partido": tipo_, "Partidos": int(cnt_), "Modelo": pct(w_["modelo"] / tot_),
+                        "Casas": pct(w_["casas"] / tot_), "Elo": pct(w_["elo"] / tot_)})
+    st.markdown("**Mezcla que se aplica en esta jornada** (si falta una fuente, el resto se reparte su peso):")
+    st.dataframe(pd.DataFrame(filas_p), hide_index=True, width="stretch")
+    st.caption(f"Peso de la estimación frente al público: {pct(peso)}" +
+               (" (más alto porque los % oficiales de LAE aún no están publicados y los de Losilla son menos fiables)."
+                if lae_pendiente and auto_mode else "."))
 
 # --------------------------------------------------------------------------------------
 # CABECERA DE LA JORNADA
@@ -718,7 +823,7 @@ with cards_box:
     st.caption("Cada tarjeta: día y hora, competición, de dónde sale la estimación, y la probabilidad de que gane cada equipo "
                "o empate. Debajo, lo que juega el público. ★ = el público infravalora ese signo.")
     html_cards = "".join(partido_html(i + 1, locales[i], visitantes[i], comp_part[i], cuandos[i], Pa[i], S[i],
-                                      result.fuente.iloc[i]) for i in range(n))
+                                      result.fuente.iloc[i], result.por_que.iloc[i]) for i in range(n))
     if pl and pleno_arg is not None:
         pl_cuando = cuando(pl.get("Fecha"), pl.get("Dia", ""), pl.get("Hora", ""))
         html_cards += pleno_html(bonito(pl["Local_quiniela"]), bonito(pl["Visitante_quiniela"]), pl_cuando,
@@ -795,8 +900,14 @@ with tab_ayuda:
 3. **Copia los signos** al boleto. Si un equipo no se identificó, corrígelo en «Partidos».
 
 #### Qué significa cada cosa
-- **Probabilidad estimada** (barras de «Partidos»): mezcla tu modelo estadístico con las cuotas de las casas de apuestas.
-  Si un equipo no tiene histórico, usa solo las cuotas; si tampoco hay cuotas, el % del público (sin ventaja).
+- **Modo automático** (Ajustes): la app reconoce sola el tipo de cada partido (Primera, Segunda, Liga F, Copa del Rey, Europeo,
+  selecciones) y mezcla con distinto peso tres fuentes: **modelo** propio, **casas** de apuestas y **Elo** de los clubes. En Primera
+  y Segunda pesa más el modelo; en Copa del Rey y competiciones europeas, el Elo y las casas; en selecciones y Liga F, las casas.
+  Si falta una fuente, las demás se reparten su peso. En Ajustes ves la mezcla exacta de esta jornada.
+- **Probabilidad estimada** (barras de «Partidos»): el resultado de esa mezcla. Si no hay ninguna fuente, se usa el % del
+  público (sin ventaja). Cada tarjeta explica en «¿Por qué estos porcentajes?» qué dijo cada fuente.
+- **Copa del Rey / Europeo**: se detectan solos cuando juegan clubes de distinta categoría o de otro país (según ClubElo).
+  Si alguna vez se equivoca, corrige el equipo en «Revisar y corregir».
 - **Lo que juega el público**: % de quinielistas que pone cada signo (LAE si ya está publicado; si no, los de la web de Losilla).
 - **★ Valor**: el público juega ese signo menos de lo que debería según la estimación. Si aciertas, el premio se reparte entre menos gente.
 - **Cobertura**: reparte el riesgo. Sin ella, las columnas se parecen y fallan juntas (como si todas llevan el mismo 1 en el partido 1).
