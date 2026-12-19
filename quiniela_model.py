@@ -627,4 +627,3 @@ def main(hist: pd.DataFrame | None = None, fixtures_csv: str = "quiniela_jornada
 
 if __name__ == "__main__":
     main()
-
