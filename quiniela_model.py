@@ -34,7 +34,7 @@ from xgboost import XGBClassifier
 # ======================================================================================
 # MÓDULO 1 · INGESTA DE DATOS
 # ======================================================================================
-BASE_URL = "https://www.football-data.co.uk/mmz4281/{code}/{league}.csv"
+BASE_URL = "https://football-data.co.uk{code}/{league}.csv"
 CACHE_DIR = Path("data_cache")
 
 # Tripletas de cuotas (local, empate, visitante) por orden de preferencia.
@@ -245,7 +245,7 @@ class DixonColes:
         p0 = np.zeros(2 * n + 2)
         p0[2 * n] = 0.25                          # ventaja de campo inicial
         bounds = [(None, None)] * (2 * n + 1) + [(-0.3, 0.3)]   # rho acotado
-        res = minimize(neg_loglik, p0, jac=True, method="L-BFGS-B", bounds=bounds)
+        res = minimize(neg_loglik, p0, jac=True, method="L-BFGS-B", bounds=bounds, options={"maxiter": 120})
         att, dfn, self.home_adv_, self.rho_ = unpack(res.x)
         self.attack_ = dict(zip(self.teams_, att))
         self.defence_ = dict(zip(self.teams_, dfn))
@@ -278,7 +278,7 @@ class DixonColes:
         return np.array([np.tril(m, -1).sum(), np.trace(m), np.triu(m, 1).sum()])
 
 
-def dc_walk_forward(df: pd.DataFrame, min_train: int = 150, step_days: int = 14, since=None, **dc_kwargs) -> np.ndarray:
+def dc_walk_forward(df: pd.DataFrame, min_train: int = 150, step_days: int = 30, since=None, **dc_kwargs) -> np.ndarray:
     """
     Probabilidades Dixon-Coles 'fuera de muestra': cada partido se predice con un modelo
     entrenado SOLO con partidos anteriores (reajuste cada `step_days` días).
@@ -372,19 +372,19 @@ def build_features(df: pd.DataFrame, dc_probs: np.ndarray) -> pd.DataFrame:
 
 
 class QuinielaModel:
-    """XGBoost poco profundo (para no sobreajustar con ~700 partidos) + calibración."""
+    """XGBoost poco profundo (1 hilo para evitar bloqueos en Streamlit Cloud) + calibración."""
 
     def __init__(self, calibration: str = "sigmoid"):   # 'isotonic' necesita más datos
         self.calibration = calibration
 
     def fit(self, X: pd.DataFrame, y: np.ndarray) -> "QuinielaModel":
         base = XGBClassifier(
-            objective="multi:softprob", n_estimators=150, max_depth=2, learning_rate=0.03,
+            objective="multi:softprob", n_estimators=120, max_depth=2, learning_rate=0.04,
             subsample=0.8, colsample_bytree=0.8, min_child_weight=5, reg_lambda=5.0,
-            eval_metric="mlogloss", random_state=42,
+            eval_metric="mlogloss", random_state=42, n_jobs=1,
         )
         # TimeSeriesSplit: la calibración también respeta el orden temporal
-        self.model_ = CalibratedClassifierCV(base, method=self.calibration, cv=TimeSeriesSplit(n_splits=3))
+        self.model_ = CalibratedClassifierCV(base, method=self.calibration, cv=TimeSeriesSplit(n_splits=3), n_jobs=1)
         self.model_.fit(X[FEATURES], y)
         return self
 
@@ -435,12 +435,12 @@ def train_pipeline(hist: pd.DataFrame, progress=None) -> dict:
     """
     Parte pesada (conviene cachearla): Dixon-Coles fuera de muestra + XGBoost calibrado
     + evaluación temporal (80 % antiguo / 20 % reciente). Solo se usan para XGBoost los
-    ~500 últimos días (el Dixon-Coles sí usa todo el histórico, con peso decreciente).
+    ~365 últimos días (el Dixon-Coles sí usa todo el histórico, con peso decreciente).
     """
     say = progress or (lambda msg: None)
     say("Dixon-Coles fuera de muestra…")
-    since = hist.Date.max() - pd.Timedelta(days=500)
-    dc_oos = dc_walk_forward(hist, min_train=150, step_days=14, since=since)
+    since = hist.Date.max() - pd.Timedelta(days=365)
+    dc_oos = dc_walk_forward(hist, min_train=150, step_days=30, since=since)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         data = build_features(add_context(add_rest_and_form(hist)), dc_oos)
@@ -627,3 +627,4 @@ def main(hist: pd.DataFrame | None = None, fixtures_csv: str = "quiniela_jornada
 
 if __name__ == "__main__":
     main()
+
